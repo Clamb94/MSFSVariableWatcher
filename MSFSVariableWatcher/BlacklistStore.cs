@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 
 namespace MSFSVariableWatcher
 {
@@ -36,6 +36,18 @@ namespace MSFSVariableWatcher
             {
                 var merged = LoadUnlocked();
                 merged.UnionWith(names);
+                SaveUnlocked(merged);
+                return merged;
+            }
+        }
+
+        /// <summary>Drops <paramref name="names"/> from the persisted set and returns the result.</summary>
+        public static HashSet<string> Remove(IEnumerable<string> names)
+        {
+            lock (Gate)
+            {
+                var merged = LoadUnlocked();
+                merged.ExceptWith(names);
                 SaveUnlocked(merged);
                 return merged;
             }

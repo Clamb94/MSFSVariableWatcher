@@ -3,6 +3,7 @@
 @using System.Collections.Concurrent;
 @using System.Globalization;
 @implements IDisposable
+@inject IJSRuntime JS
 
 <PageTitle>LVARs - MSFSVariableWatcher</PageTitle>
 
@@ -44,6 +45,32 @@
                 <button class="btn btn-outline-secondary btn-sm" @onclick="ClearBlacklist">Clear blacklist</button>
                 <span class="text-muted small">Blacklisted: @blacklist.Count</span>
             </div>
+
+            <div class="d-flex align-items-center gap-2 mt-3 flex-wrap">
+                <label class="form-label mb-0" for="txtNewLvar">Add LVAR</label>
+                <input class="form-control form-control-sm" id="txtNewLvar" style="width:260px"
+                       placeholder="MY_LVAR_NAME" @bind="newLvarName" @bind:event="oninput" />
+                <input class="form-control form-control-sm" id="txtNewLvarValue" style="width:100px"
+                       title="Initial value" @bind="newLvarValue" @bind:event="oninput" />
+                <button class="btn btn-primary btn-sm" @onclick="AddLVar" disabled="@(!CanAdd)">Add</button>
+                <span class="text-muted small">Creates the LVAR in the sim if it does not exist yet, and pins it to the list.</span>
+            </div>
+
+            @if (!pinnedSet.IsEmpty)
+            {
+                <div class="d-flex align-items-center gap-2 mt-3 flex-wrap">
+                    <span class="text-muted small">Pinned:</span>
+                    @foreach (var name in pinnedSet.Keys.OrderBy(n => n).ToList())
+                    {
+                        <span class="badge bg-secondary">
+                            @name@(TryGetLVar(name) is null ? " (pending)" : "")
+                            <button type="button" class="btn-close btn-close-white ms-1"
+                                    style="font-size:.6rem" title="Unpin"
+                                    @onclick="() => Unpin(name)"></button>
+                        </span>
+                    }
+                </div>
+            }
         </div>
     </div>
 
@@ -60,7 +87,12 @@
             @foreach (var v in getListFiltered())
             {
                 <tr>
-                    <td class="col-name">@v.Name</td>
+                    <td class="col-name">
+                        <button class="btn btn-link btn-sm p-0 me-1 align-baseline copy-btn"
+                                @onclick="() => CopyName(v.Name)"
+                                title="Copy name to clipboard">@(copiedName == v.Name ? "✓" : "📋")</button>
+                        @v.Name
+                    </td>
                     <td class="lvar-value @(HasChanged(v.Name) ? "lvar-changed" : "")">@v.Value</td>
                     <td class="col-set">
                         <div class="input-group input-group-sm" style="width:200px">
@@ -108,6 +140,12 @@ else
     private HashSet<string> blacklist = BlacklistStore.Load();
     private ConcurrentDictionary<string, byte> keepChangedSet = new();
 
+    // Names the user explicitly added: they stay visible regardless of the "Hide unchanged"
+    // filter and the blacklist. Session-scoped, like keepChangedSet - not persisted.
+    private ConcurrentDictionary<string, byte> pinnedSet = new();
+    private string newLvarName = "";
+    private string newLvarValue = "0";
+
     private ConcurrentDictionary<string, DateTime> lastChanged = new();
     private ConcurrentDictionary<string, byte> subscribedLVars = new();
     private Dictionary<string, string> editValues = new();
@@ -123,6 +161,97 @@ else
                            NumberStyles.Float,
                            CultureInfo.InvariantCulture,
                            out _);
+
+    private bool CanAdd
+        => !string.IsNullOrWhiteSpace(newLvarName)
+           && double.TryParse(newLvarValue,
+                              NumberStyles.Float,
+                              CultureInfo.InvariantCulture,
+                              out _);
+
+    private void AddLVar()
+    {
+        if (!CanAdd)
+        {
+            return;
+        }
+
+        var name = newLvarName.Trim();
+
+        // The name goes into calculator code verbatim, so strip an "L:" prefix the user may have
+        // pasted along with it: "(>L:L:FOO)" would silently do nothing.
+        if (name.StartsWith("L:", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name.Substring(2);
+        }
+
+        var value = double.Parse(newLvarValue,
+                                 NumberStyles.Float,
+                                 CultureInfo.InvariantCulture);
+
+        MSFSService.CreateOrSetLVar(name, value);
+
+        pinnedSet.TryAdd(name, 0);
+
+        // A pin is an explicit "show me this one", so it wins over an earlier blacklist entry.
+        blacklist = BlacklistStore.Remove(new[] { name });
+
+        // The locked list is a frozen snapshot, so a newly pinned name would not appear until
+        // the user unlocks. Splice it in.
+        if (locked && !lockedNames.Contains(name))
+        {
+            lockedNames.Add(name);
+        }
+
+        newLvarName = "";
+    }
+
+    private void Unpin(string name)
+    {
+        pinnedSet.TryRemove(name, out _);
+    }
+
+    // Name of the row whose copy button was clicked last, used for the transient tick.
+    private string? copiedName;
+    private CancellationTokenSource? copyResetCts;
+
+    private async Task CopyName(string name)
+    {
+        try
+        {
+            await JS.InvokeAsync<bool>("copyToClipboard", name);
+        }
+        catch (JSException)
+        {
+            return;
+        }
+        catch (InvalidOperationException)
+        {
+            // Prerender: no JS available yet.
+            return;
+        }
+
+        copiedName = name;
+
+        // Reset the tick after 1.5s. Cancel any pending reset first, otherwise an earlier
+        // row's timer clears the tick the user just triggered on another row.
+        copyResetCts?.Cancel();
+        copyResetCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        copyResetCts = cts;
+
+        _ = Task.Delay(TimeSpan.FromSeconds(1.5), cts.Token)
+                .ContinueWith(_ =>
+                {
+                    if (disposed || cts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    copiedName = null;
+                    InvokeAsync(StateHasChanged);
+                }, TaskContinuationOptions.OnlyOnRanToCompletion);
+    }
 
     private void WriteLVar(string name)
     {
@@ -184,7 +313,11 @@ else
 
         foreach (var name in MSFSVariableServices.LVars.Names.ToList())
         {
-            if (blacklist.Contains(name))
+            // Pinned names bypass the blacklist and the "Hide unchanged" filter, but not the
+            // search box: search is what the user is doing right now.
+            var pinned = pinnedSet.ContainsKey(name);
+
+            if (!pinned && blacklist.Contains(name))
             {
                 continue;
             }
@@ -195,7 +328,7 @@ else
                 continue;
             }
 
-            if (hideUnchanged && !HasChanged(name) && !keepChangedSet.ContainsKey(name))
+            if (!pinned && hideUnchanged && !HasChanged(name) && !keepChangedSet.ContainsKey(name))
             {
                 continue;
             }
@@ -333,6 +466,10 @@ else
         foreach (var name in names)
         {
             lockedNames.Remove(name);
+
+            // Pinned names bypass the blacklist filter, so blacklisting one would otherwise
+            // look like a no-op.
+            pinnedSet.TryRemove(name, out _);
         }
 
         // Add() merges with what is on disk and returns the merged set, so a second open tab
@@ -373,6 +510,10 @@ else
 
         uiHeartbeat?.Dispose();
 
+        copyResetCts?.Cancel();
+        copyResetCts?.Dispose();
+        copyResetCts = null;
+
         MSFSVariableServices.OnValuesChanged -= OnValuesChanged;
 
         foreach (var name in subscribedLVars.Keys.ToList())
@@ -387,6 +528,7 @@ else
         subscribedLVars.Clear();
         lastChanged.Clear();
         keepChangedSet.Clear();
+        pinnedSet.Clear();
         editValues.Clear();
         blacklist.Clear();
         lockedNames.Clear();

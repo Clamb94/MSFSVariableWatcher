@@ -37,6 +37,18 @@ namespace MSFSVariableWatcher
         }
 
         /// <summary>
+        /// Writes <paramref name="value"/> to L:<paramref name="name"/> via calculator code.
+        /// The WASM module registers the named variable when it does not exist yet, so this
+        /// doubles as "create an LVAR": it shows up in MSFSVariableServices.LVars on the next
+        /// scan. Value is formatted invariant-culture.
+        /// </summary>
+        public static void CreateOrSetLVar(string name, double value)
+        {
+            var code = $"{value.ToString(CultureInfo.InvariantCulture)} (>L:{name})";
+            MSFSVariableServices.ExecuteCalculatorCode(code);
+        }
+
+        /// <summary>
         /// Author-sanctioned recovery: Stop() resets the native data-definition state, then
         /// Start() re-attempts the connection. Existing FsLVar.OnValueChanged subscriptions
         /// survive the cycle. Safe to call even when not currently connected.

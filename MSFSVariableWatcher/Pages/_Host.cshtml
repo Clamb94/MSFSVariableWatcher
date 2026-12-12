@@ -30,5 +30,31 @@
     </div>
 
     <script src="_framework/blazor.server.js"></script>
+    <script>
+        // navigator.clipboard is only available in a secure context; http://localhost counts as
+        // one, but a user reaching the app via the machine's LAN IP does not, so keep a fallback.
+        window.copyToClipboard = async function (text) {
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(text);
+                    return true;
+                }
+            } catch { }
+
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                return ok;
+            } catch {
+                return false;
+            }
+        };
+    </script>
 </body>
 </html>
