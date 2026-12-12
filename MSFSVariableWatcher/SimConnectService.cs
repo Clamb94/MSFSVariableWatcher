@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.FlightSimulator.SimConnect;
+using MSFSVariableWatcher.Mcp;
 
 namespace MSFSVariableWatcher
 {
@@ -55,7 +56,7 @@ namespace MSFSVariableWatcher
     /// changes. The watch list is shared by all browser tabs and persisted by
     /// <see cref="SimVarWatchStore"/>.
     /// </summary>
-    public sealed class SimConnectService : BackgroundService
+    public sealed class SimConnectService : BackgroundService, ISimVarReader
     {
         private const string ClientName = "MSFSVariableWatcher";
         private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(3);
@@ -88,6 +89,19 @@ namespace MSFSVariableWatcher
         // asynchronous SimConnect exception can be pinned on the watch that caused it.
         private readonly ConcurrentDictionary<uint, uint> sentPackets = new();
 
+        // One-shot reads (ReadOnceAsync, used by the MCP tools): their own definition/request
+        // IDs, far above the watch IDs, so they never collide and never show up on the watch list.
+        private sealed class OneShot
+        {
+            public OneShot(SimVarKey key) => Key = key;
+            public SimVarKey Key { get; }
+            public TaskCompletionSource<SimVarReadResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private const uint FirstOneShotId = 0x8000_0000;
+        private readonly ConcurrentDictionary<uint, OneShot> oneShots = new();
+        private int nextOneShot;
+
         private SimConnect? simConnect; // only touched on the SimConnect thread
 
         // Watch IDs registered on the current connection (SimConnect thread only). An Add that
@@ -106,6 +120,9 @@ namespace MSFSVariableWatcher
                 watches.Add(new SimVarWatch(nextId++, key));
             }
         }
+
+        /// <inheritdoc />
+        public event Action<SimVarKey, SimVarReading>? ReadingChanged;
 
         /// <summary>True once MSFS has acknowledged the connection (SIMCONNECT_RECV_OPEN).</summary>
         public bool IsConnected => connected;
@@ -192,6 +209,42 @@ namespace MSFSVariableWatcher
 
             Enqueue(() => removed.ForEach(Unregister));
             Touch();
+        }
+
+        /// <summary>
+        /// Reads a SimVar once (SIMCONNECT_PERIOD.ONCE) without putting it on the watch list.
+        /// Never throws for sim-side problems: a disconnect, an unknown name/unit or a timeout
+        /// come back as <see cref="SimVarReadResult.Error"/>.
+        /// </summary>
+        public async Task<SimVarReadResult> ReadOnceAsync(SimVarKey key, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            if (!connected)
+            {
+                return SimVarReadResult.Fail($"SimConnect is not connected ({status}).");
+            }
+
+            // Wraps within the upper half of the uint range; by then the oldest is long gone.
+            var id = FirstOneShotId + ((uint)Interlocked.Increment(ref nextOneShot) & 0x7FFF_FFFF);
+            var shot = new OneShot(key);
+            oneShots[id] = shot;
+            Enqueue(() => StartOneShot(id, shot));
+
+            try
+            {
+                return await shot.Result.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return SimVarReadResult.Fail($"No answer from SimConnect within {timeout.TotalSeconds:0.#}s.");
+            }
+            finally
+            {
+                // Still pending (timeout/cancel): drop it and free its data definition.
+                if (oneShots.TryRemove(id, out _))
+                {
+                    Enqueue(() => ClearDefinition(id));
+                }
+            }
         }
 
         protected override Task ExecuteAsync(CancellationToken stoppingToken)
@@ -306,6 +359,13 @@ namespace MSFSVariableWatcher
             connected = false;
             sentPackets.Clear();
             registered.Clear();
+            foreach (var id in oneShots.Keys.ToList())
+            {
+                if (oneShots.TryRemove(id, out var shot))
+                {
+                    shot.Result.TrySetResult(SimVarReadResult.Fail("SimConnect connection closed."));
+                }
+            }
             try
             {
                 simConnect?.Dispose(); // same as SimConnect_Close
@@ -345,7 +405,12 @@ namespace MSFSVariableWatcher
             var exception = code == SIMCONNECT_EXCEPTION.UNRECOGNIZED_ID
                 ? "Unknown SimVar or unit (UNRECOGNIZED_ID)"
                 : code.ToString();
-            if (sentPackets.TryGetValue(data.dwSendID, out var id) && Find(id) is { } watch)
+            if (sentPackets.TryGetValue(data.dwSendID, out var id) && oneShots.TryRemove(id, out var shot))
+            {
+                shot.Result.TrySetResult(SimVarReadResult.Fail(exception));
+                ClearDefinition(id);
+            }
+            else if (sentPackets.TryGetValue(data.dwSendID, out id) && Find(id) is { } watch)
             {
                 watch.Error = exception;
             }
@@ -358,6 +423,24 @@ namespace MSFSVariableWatcher
 
         private void OnRecvSimobjectData(SimConnect sender, SIMCONNECT_RECV_SIMOBJECT_DATA data)
         {
+            if (oneShots.TryRemove(data.dwRequestID, out var shot))
+            {
+                if (data.dwData.Length == 0)
+                {
+                    shot.Result.TrySetResult(SimVarReadResult.Fail("SimConnect returned no data."));
+                }
+                else if (shot.Key.IsString)
+                {
+                    shot.Result.TrySetResult(new SimVarReadResult(null, ((String256)data.dwData[0]).Value ?? "", null));
+                }
+                else
+                {
+                    shot.Result.TrySetResult(new SimVarReadResult((double)data.dwData[0], null, null));
+                }
+                ClearDefinition(data.dwRequestID);
+                return;
+            }
+
             if (Find(data.dwRequestID) is not { } watch || data.dwData.Length == 0)
             {
                 return; // a request for a watch that has since been removed
@@ -366,23 +449,37 @@ namespace MSFSVariableWatcher
             var now = DateTime.Now;
             var previous = watch.Reading;
             SimVarReading reading;
+            bool changed;
 
             if (watch.Key.IsString)
             {
                 var text = ((String256)data.dwData[0]).Value ?? "";
-                var changed = previous is not null && previous.Text != text;
+                changed = previous is not null && previous.Text != text;
                 reading = new SimVarReading(null, text, now, changed ? now : previous?.LastChanged);
             }
             else
             {
                 var number = (double)data.dwData[0];
-                var changed = previous is not null && previous.Display != SimVarReading.Format(number);
+                changed = previous is not null && previous.Display != SimVarReading.Format(number);
                 reading = new SimVarReading(number, null, now, changed ? now : previous?.LastChanged);
             }
 
             watch.Reading = reading;
             watch.Error = null;
             Touch();
+
+            if (changed || previous is null)
+            {
+                try
+                {
+                    ReadingChanged?.Invoke(watch.Key, reading);
+                }
+                catch (Exception ex)
+                {
+                    // A subscriber bug must not take down the SimConnect thread.
+                    Console.WriteLine($"SimVar reading handler failed: {ex.Message}");
+                }
+            }
         }
 
         private void Register(SimVarWatch watch)
@@ -436,6 +533,74 @@ namespace MSFSVariableWatcher
             catch (COMException ex)
             {
                 Console.WriteLine($"Could not stop reading {watch.Key.FullName}: {ex.Message}");
+            }
+        }
+
+        private void StartOneShot(uint id, OneShot shot)
+        {
+            if (!oneShots.ContainsKey(id))
+            {
+                return; // timed out before the SimConnect thread got to it
+            }
+            if (simConnect is not { } sc || !connected)
+            {
+                if (oneShots.TryRemove(id, out _))
+                {
+                    shot.Result.TrySetResult(SimVarReadResult.Fail("SimConnect is not connected."));
+                }
+                return;
+            }
+
+            var defId = (DynamicId)id;
+            try
+            {
+                if (shot.Key.IsString)
+                {
+                    sc.AddToDataDefinition(defId, shot.Key.FullName, null, SIMCONNECT_DATATYPE.STRING256, 0f, SimConnect.SIMCONNECT_UNUSED);
+                    sentPackets[sc.GetLastSentPacketID()] = id;
+                    sc.RegisterDataDefineStruct<String256>(defId);
+                }
+                else
+                {
+                    sc.AddToDataDefinition(defId, shot.Key.FullName, shot.Key.Unit, SIMCONNECT_DATATYPE.FLOAT64, 0f, SimConnect.SIMCONNECT_UNUSED);
+                    sentPackets[sc.GetLastSentPacketID()] = id;
+                    sc.RegisterDataDefineStruct<double>(defId);
+                }
+
+                sc.RequestDataOnSimObject(defId, defId, SimConnect.SIMCONNECT_OBJECT_ID_USER,
+                    SIMCONNECT_PERIOD.ONCE, SIMCONNECT_DATA_REQUEST_FLAG.DEFAULT, 0, 0, 0);
+                sentPackets[sc.GetLastSentPacketID()] = id;
+            }
+            catch (COMException ex)
+            {
+                if (oneShots.TryRemove(id, out _))
+                {
+                    shot.Result.TrySetResult(SimVarReadResult.Fail(ex.Message));
+                }
+                ClearDefinition(id);
+            }
+        }
+
+        /// <summary>Frees a one-shot's data definition (SimConnect thread only). Best-effort.</summary>
+        private void ClearDefinition(uint id)
+        {
+            // Its packets can no longer fail, and agents may read thousands of times.
+            foreach (var packet in sentPackets.Where(p => p.Value == id).Select(p => p.Key).ToList())
+            {
+                sentPackets.TryRemove(packet, out _);
+            }
+
+            if (simConnect is not { } sc || !connected)
+            {
+                return;
+            }
+            try
+            {
+                sc.ClearDataDefinition((DynamicId)id);
+            }
+            catch (COMException)
+            {
+                // Already gone with the connection; nothing to free.
             }
         }
 

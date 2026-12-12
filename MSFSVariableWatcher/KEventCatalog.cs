@@ -57,6 +57,26 @@ namespace MSFSVariableWatcher
 
         public static IReadOnlyList<string> Groups => _groups.Value;
 
+        /// <summary>
+        /// Every space-separated word must appear in the name or the description; name matches
+        /// rank first (prefix, then contains). Optional group filter (exact, case-insensitive).
+        /// </summary>
+        public static IEnumerable<KEvent> Search(IEnumerable<KEvent> events, string? text, string? group)
+        {
+            var words = (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var phrase = string.Join(' ', words);
+
+            return events
+                .Where(e => string.IsNullOrWhiteSpace(group) || e.Group.Equals(group.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Where(e => words.All(w => e.Name.Contains(w, StringComparison.OrdinalIgnoreCase)
+                                           || e.Description.Contains(w, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(e => phrase.Length == 0 ? 0
+                    : e.Name.StartsWith(phrase, StringComparison.OrdinalIgnoreCase) ? 0
+                    : words.All(w => e.Name.Contains(w, StringComparison.OrdinalIgnoreCase)) ? 1
+                    : 2)
+                .ThenBy(e => e.Name, StringComparer.Ordinal);
+        }
+
         private static IReadOnlyList<KEvent> Load()
         {
             try

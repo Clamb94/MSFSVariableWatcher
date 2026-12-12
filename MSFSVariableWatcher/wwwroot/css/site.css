@@ -185,3 +185,33 @@ a, .btn-link {
 .simvar-search-fullscreen:focus {
     outline: none;
 }
+
+/* History page: subscription list on the left, entries on the right. */
+.history-layout {
+    display: flex;
+    gap: 1rem;
+    align-items: flex-start;
+}
+
+.history-list {
+    width: 320px;
+    flex-shrink: 0;
+    max-height: calc(100vh - 220px);
+    overflow-y: auto;
+}
+
+.history-detail {
+    flex-grow: 1;
+    min-width: 0;
+}
+
+/* 📈 toggle on the LVARs / SimVars rows: faint until subscribed. */
+.history-btn {
+    opacity: .35;
+    text-decoration: none;
+}
+
+.history-btn:hover,
+.history-btn.active {
+    opacity: 1;
+}

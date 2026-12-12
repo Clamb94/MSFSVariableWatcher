@@ -21,6 +21,34 @@ namespace MSFSVariableWatcher
 
         public static void Start() => MSFSVariableServices.Start();
 
+        private static int reloading;
+
+        /// <summary>True while <see cref="ReloadAsync"/> runs.</summary>
+        public static bool IsReloading => Volatile.Read(ref reloading) == 1;
+
+        /// <summary>
+        /// Asks the WASM module to rescan the sim's LVARs/HVARs, so LVARs created after the last scan
+        /// (e.g. by aircraft systems that start up late) show up without a reconnect. Reload() is a
+        /// native call, so it runs on the thread pool, and only one runs at a time: returns false
+        /// when one is already in flight.
+        /// </summary>
+        public static async Task<bool> ReloadAsync()
+        {
+            if (Interlocked.Exchange(ref reloading, 1) == 1)
+            {
+                return false;
+            }
+            try
+            {
+                await Task.Run(MSFSVariableServices.Reload).ConfigureAwait(false);
+                return true;
+            }
+            finally
+            {
+                Volatile.Write(ref reloading, 0);
+            }
+        }
+
         public static void Stop() => MSFSVariableServices.Stop();
 
         /// <summary>

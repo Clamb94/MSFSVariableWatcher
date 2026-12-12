@@ -2,6 +2,8 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using FSUIPC;
+using MSFSVariableWatcher.History;
+using MSFSVariableWatcher.Mcp;
 
 namespace MSFSVariableWatcher
 {
@@ -28,6 +30,20 @@ namespace MSFSVariableWatcher
             builder.Services.AddSingleton<SimConnectService>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<SimConnectService>());
 
+            // MCP server for agents at /mcp: LVAR change history (app-wide, fed by LVarTracker)
+            // and SimVar reads through the shared SimConnectService.
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton<LVarHistory>();
+            builder.Services.AddHostedService<LVarTracker>();
+            builder.Services.AddSingleton<IMsfsVariables, FsuipcVariables>();
+            builder.Services.AddSingleton<ISimVarReader>(sp => sp.GetRequiredService<SimConnectService>());
+            builder.Services.AddSingleton<IBlacklist, PersistedBlacklist>();
+
+            // Change history of subscribed LVARs/SimVars, shared by the History page and the MCP tools.
+            builder.Services.AddSingleton<IHistoryStore, HistoryFileStore>();
+            builder.Services.AddSingleton<VariableHistoryService>();
+            builder.Services.AddMsfsMcp();
+
             builder.WebHost.UseUrls(Url);
 
             var app = builder.Build();
@@ -46,6 +62,7 @@ namespace MSFSVariableWatcher
 
             app.UseRouting();
 
+            app.MapMsfsMcp();
             app.MapBlazorHub();
             app.MapFallbackToPage("/_Host");
 

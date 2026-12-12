@@ -4,6 +4,8 @@
 @using System.Globalization;
 @implements IDisposable
 @inject IJSRuntime JS
+@inject MSFSVariableWatcher.History.VariableHistoryService History
+@inject MSFSVariableWatcher.Mcp.IMsfsVariables Vars
 
 <PageTitle>LVARs - MSFSVariableWatcher</PageTitle>
 
@@ -13,6 +15,14 @@
 {
     <div class="alert alert-info py-2">
         <strong>@MSFSVariableServices.LVars.Count</strong> LVARs &middot; last update @DateTime.Now.ToString("HH:mm:ss")
+        <button class="btn btn-outline-primary btn-sm ms-3 py-0" @onclick="Rescan" disabled="@Vars.IsRescanning"
+                title="Ask the sim for its current LVAR list. LVARs created after the last scan (e.g. by systems that start late) only show up after a rescan or reconnect.">
+            @(Vars.IsRescanning ? "Rescanning..." : "Rescan LVARs")
+        </button>
+        @if (rescanMessage is not null)
+        {
+            <span class="ms-2 small">@rescanMessage</span>
+        }
     </div>
 
     <div class="card mb-3">
@@ -91,6 +101,9 @@
                         <button class="btn btn-link btn-sm p-0 me-1 align-baseline copy-btn"
                                 @onclick="() => CopyName(v.Name)"
                                 title="Copy name to clipboard">@(copiedName == v.Name ? "✓" : "📋")</button>
+                        <button class="btn btn-link btn-sm p-0 me-1 align-baseline history-btn @(History.IsLVarSubscribed(v.Name) ? "active" : "")"
+                                @onclick="() => ToggleHistory(v.Name)"
+                                title="@(History.IsLVarSubscribed(v.Name) ? "Recording history (click to stop). See the History page." : "Record every change (History page)")">📈</button>
                         @v.Name
                     </td>
                     <td class="lvar-value @(HasChanged(v.Name) ? "lvar-changed" : "")">@v.Value</td>
@@ -204,6 +217,43 @@ else
         }
 
         newLvarName = "";
+    }
+
+    private string? rescanMessage;
+
+    private async Task Rescan()
+    {
+        rescanMessage = null;
+        var task = Vars.RescanAsync(CancellationToken.None);
+        StateHasChanged(); // show "Rescanning..." while it runs
+        var result = await task;
+
+        if (disposed)
+        {
+            return;
+        }
+
+        rescanMessage = result.Error
+            ?? (result.Added.Count == 0
+                ? $"Rescan done: no new LVARs ({result.After} total)."
+                : $"Rescan done: {result.Added.Count} new LVAR(s): "
+                  + string.Join(", ", result.Added.Take(10))
+                  + (result.Added.Count > 10 ? ", ..." : ""));
+
+        // Track the newcomers right away rather than at the next heartbeat.
+        SubscribeNewLVars();
+    }
+
+    private void ToggleHistory(string name)
+    {
+        if (History.IsLVarSubscribed(name))
+        {
+            History.Unsubscribe(MSFSVariableWatcher.History.VariableHistoryService.LVarId(name));
+        }
+        else
+        {
+            History.SubscribeLVar(name, null, null, out _);
+        }
     }
 
     private void Unpin(string name)

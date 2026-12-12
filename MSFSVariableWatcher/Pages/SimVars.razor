@@ -2,6 +2,7 @@
 @using System.Globalization
 @implements IDisposable
 @inject SimConnectService SimConnect
+@inject MSFSVariableWatcher.History.VariableHistoryService History
 
 <PageTitle>SimVars - MSFSVariableWatcher</PageTitle>
 
@@ -225,6 +226,9 @@ else
                 }
                 <td class="text-muted small">@Age(reading)</td>
                 <td class="col-set">
+                    <button class="btn btn-link btn-sm p-0 me-2 align-baseline history-btn @(History.IsSimVarSubscribed(w.Key) ? "active" : "")"
+                            @onclick="() => ToggleHistory(w.Key)"
+                            title="@(History.IsSimVarSubscribed(w.Key) ? "Recording history (click to stop). See the History page." : "Record every change (History page)")">📈</button>
                     <button class="btn btn-outline-secondary btn-sm" @onclick="() => Remove(w.Id)">Remove</button>
                 </td>
             </tr>
@@ -432,6 +436,18 @@ else
     }
 
     // ------------------------------------------------------------------ watch list
+
+    private void ToggleHistory(SimVarKey key)
+    {
+        if (History.IsSimVarSubscribed(key))
+        {
+            History.Unsubscribe(MSFSVariableWatcher.History.VariableHistoryService.SimVarId(key));
+        }
+        else if (History.SubscribeSimVar(key, null, null, out var error) is null)
+        {
+            message = error;
+        }
+    }
 
     private void Remove(uint id)
     {

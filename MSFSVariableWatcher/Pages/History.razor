@@ -1,0 +1,318 @@
+@page "/history"
+@using System.Globalization
+@using System.Text
+@using MSFSVariableWatcher.History
+@implements IDisposable
+@inject VariableHistoryService Recorder
+@inject SimConnectService SimConnect
+@inject IJSRuntime JS
+
+<PageTitle>History - MSFSVariableWatcher</PageTitle>
+
+<h3>History</h3>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <label class="form-label mb-0" for="txtHistoryLvar">Record LVAR</label>
+            <input class="form-control form-control-sm" id="txtHistoryLvar" style="width:300px"
+                   placeholder="A32NX_FCU_ALT_MANAGED" @bind="newLvar" @bind:event="oninput"
+                   @onkeydown="OnNewLvarKey" />
+            <button class="btn btn-primary btn-sm" @onclick="SubscribeLVar" disabled="@string.IsNullOrWhiteSpace(newLvar)">Subscribe</button>
+            <span class="text-muted small">
+                Or click 📈 on the LVARs / SimVars pages. Agents can subscribe too (MCP <code>history_subscribe</code>).
+            </span>
+            <div class="ms-auto">
+                <button class="btn btn-outline-danger btn-sm" @onclick="UnsubscribeAll" disabled="@(subscriptions.Count == 0)">Unsubscribe all</button>
+            </div>
+        </div>
+        @if (!string.IsNullOrEmpty(message))
+        {
+            <div class="text-danger small mt-2">@message</div>
+        }
+        <div class="text-muted small mt-2">
+            Every change is recorded with its time; each variable keeps its newest entries up to its limit.
+            The subscription list is saved between launches, the recorded values are not.
+        </div>
+    </div>
+</div>
+
+@if (subscriptions.Count == 0)
+{
+    <div class="alert alert-secondary">No subscriptions yet.</div>
+}
+else
+{
+    <div class="history-layout">
+        <div class="list-group history-list">
+            @foreach (var s in subscriptions)
+            {
+                <button type="button"
+                        class="list-group-item list-group-item-action @(s.Id == selectedId ? "active" : "")"
+                        @onclick="() => Select(s.Id)">
+                    <div class="d-flex justify-content-between gap-2">
+                        <span class="text-truncate" title="@s.Id">
+                            <span class="badge @(s.Kind == HistoryKind.LVar ? "bg-info" : "bg-warning text-dark") me-1">@(s.Kind == HistoryKind.LVar ? "L" : "A")</span>@s.Name
+                        </span>
+                        <span class="small text-nowrap">@s.Count / @s.Limit</span>
+                    </div>
+                    <div class="small @(s.Id == selectedId ? "" : "text-muted") text-truncate">
+                        @(s.Latest is { } l ? $"{Display(l)} · {Age(l.Utc)}" : "no values yet")
+                    </div>
+                </button>
+            }
+        </div>
+
+        <div class="history-detail">
+            @if (Selected is { } sel)
+            {
+                <div class="card mb-2">
+                    <div class="card-body py-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <strong class="me-2">@sel.Name</strong>
+                            @if (sel.SimVar is { } key)
+                            {
+                                <span class="text-muted small me-2">@(key.IsString ? "string" : key.Unit)</span>
+                            }
+                            <label class="small mb-0" for="txtLimit">Limit</label>
+                            <input class="form-control form-control-sm" id="txtLimit" style="width:90px" type="number" min="1" max="@VariableHistoryService.MaxLimit"
+                                   @bind="editLimit" />
+                            <label class="small mb-0" for="txtInterval" title="Changes faster than this are merged into one entry (keeps the latest value)">Min interval (ms)</label>
+                            <input class="form-control form-control-sm" id="txtInterval" style="width:90px" type="number" min="0" max="@VariableHistoryService.MaxMinIntervalMs"
+                                   @bind="editInterval" />
+                            <button class="btn btn-outline-primary btn-sm" @onclick="Apply">Apply</button>
+                            <div class="ms-auto d-flex gap-2">
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="CopyCsv">@(copied ? "✓ Copied" : "Copy CSV")</button>
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="() => Recorder.Clear(sel.Id)">Clear</button>
+                                <button class="btn btn-outline-danger btn-sm" @onclick="() => Recorder.Unsubscribe(sel.Id)">Unsubscribe</button>
+                            </div>
+                        </div>
+                        @if (sel.SimVar is { } k && !SimConnect.Watches.Any(w => w.Key.SameAs(k)))
+                        {
+                            <div class="text-warning small mt-2">
+                                Not on the SimVars watch list, so no new values arrive.
+                                <button class="btn btn-link btn-sm p-0 align-baseline" @onclick="() => Rewatch(k)">Watch again</button>
+                            </div>
+                        }
+                        @if (sel.Dropped > 0)
+                        {
+                            <div class="text-muted small mt-1">@sel.Dropped older entries dropped (limit @sel.Limit).</div>
+                        }
+                    </div>
+                </div>
+
+                <table class="table table-sm table-hover lvar-table">
+                    <thead>
+                        <tr>
+                            <th>Time</th>
+                            <th class="col-value">Value</th>
+                            <th>Change</th>
+                            <th>After</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @{
+                            var entries = Recorder.Entries(sel.Id);
+                            var shownCount = Math.Min(shown, entries.Count);
+                        }
+                        @for (var i = entries.Count - 1; i >= entries.Count - shownCount; i--)
+                        {
+                            var e = entries[i];
+                            var before = i > 0 ? entries[i - 1] : null;
+                            <tr>
+                                <td class="text-nowrap">@e.Utc.ToLocalTime().ToString("HH:mm:ss.fff")</td>
+                                <td class="lvar-value">@Display(e)</td>
+                                <td class="small @(e.Delta > 0 ? "text-success" : e.Delta < 0 ? "text-danger" : "text-muted")">
+                                    @(e.Delta is { } d ? (d > 0 ? "+" : "") + Format(d) : e.Previous is null && e.Text is null ? "initial" : "")
+                                </td>
+                                <td class="small text-muted">@(before is null ? "" : Span(e.Utc - before.Utc))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (entries.Count > shownCount)
+                {
+                    <button class="btn btn-outline-secondary btn-sm" @onclick="() => shown += PageSize">
+                        Show @Math.Min(PageSize, entries.Count - shownCount) more
+                    </button>
+                }
+            }
+        </div>
+    </div>
+}
+
+@code {
+    // Rendering thousands of rows on every refresh would choke the circuit (see KEvents/SimVars).
+    private const int PageSize = 200;
+
+    private IReadOnlyList<HistorySubscriptionInfo> subscriptions = Array.Empty<HistorySubscriptionInfo>();
+    private string? selectedId;
+    private int shown = PageSize;
+    private int editLimit;
+    private int editInterval;
+    private string newLvar = "";
+    private string? message;
+    private bool copied;
+
+    private Timer? refreshTimer;
+    private long renderedVersion = -1;
+    private DateTime lastRender = DateTime.MinValue;
+    private volatile bool disposed;
+
+    private HistorySubscriptionInfo? Selected => subscriptions.FirstOrDefault(s => s.Id == selectedId);
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+
+        // Values can arrive every frame, so render on a timer gated by the service version
+        // (plus once a second, to keep the "ago" texts moving), like the SimVars page.
+        refreshTimer = new Timer(_ =>
+        {
+            if (disposed)
+            {
+                return;
+            }
+            var version = Recorder.Version;
+            if (version == renderedVersion && DateTime.Now - lastRender < TimeSpan.FromSeconds(1))
+            {
+                return;
+            }
+            InvokeAsync(() =>
+            {
+                if (disposed)
+                {
+                    return;
+                }
+                Refresh();
+                StateHasChanged();
+            });
+        }, null, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
+    }
+
+    private void Refresh()
+    {
+        renderedVersion = Recorder.Version;
+        lastRender = DateTime.Now;
+        subscriptions = Recorder.Subscriptions;
+
+        if (Selected is null)
+        {
+            Select(subscriptions.FirstOrDefault()?.Id);
+        }
+    }
+
+    private void Select(string? id)
+    {
+        if (id == selectedId)
+        {
+            return;
+        }
+        selectedId = id;
+        shown = PageSize;
+        copied = false;
+        if (Selected is { } s)
+        {
+            editLimit = s.Limit;
+            editInterval = s.MinIntervalMs;
+        }
+    }
+
+    private void OnNewLvarKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            SubscribeLVar();
+        }
+    }
+
+    private void SubscribeLVar()
+    {
+        if (string.IsNullOrWhiteSpace(newLvar))
+        {
+            return;
+        }
+        var info = Recorder.SubscribeLVar(newLvar, null, null, out var error);
+        message = error;
+        if (info is not null)
+        {
+            newLvar = "";
+            Refresh();
+            Select(info.Id);
+        }
+    }
+
+    private void Apply()
+    {
+        if (selectedId is null)
+        {
+            return;
+        }
+        Recorder.Configure(selectedId, editLimit, editInterval);
+        Refresh();
+        if (Selected is { } s)
+        {
+            // Show the clamped values.
+            editLimit = s.Limit;
+            editInterval = s.MinIntervalMs;
+        }
+    }
+
+    private void Rewatch(SimVarKey key)
+    {
+        if (!SimConnect.Add(key, out var reason))
+        {
+            message = reason;
+        }
+    }
+
+    private void UnsubscribeAll()
+    {
+        Recorder.UnsubscribeAll();
+        Refresh();
+    }
+
+    private async Task CopyCsv()
+    {
+        if (Selected is not { } s)
+        {
+            return;
+        }
+
+        var csv = new StringBuilder("time_utc,value,delta\n");
+        foreach (var e in Recorder.Entries(s.Id))
+        {
+            var value = e.Text is { } t ? "\"" + t.Replace("\"", "\"\"") + "\"" : Format(e.Number);
+            csv.Append(e.Utc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture))
+               .Append(',').Append(value)
+               .Append(',').Append(Format(e.Delta))
+               .Append('\n');
+        }
+
+        try
+        {
+            copied = await JS.InvokeAsync<bool>("copyToClipboard", csv.ToString());
+        }
+        catch (JSException)
+        {
+            message = "Could not copy to the clipboard.";
+        }
+    }
+
+    private static string Display(HistoryEntry e) => e.Text ?? Format(e.Number);
+
+    private static string Format(double? number) => SimVarReading.Format(number);
+
+    private static string Age(DateTime utc) => Span(DateTime.UtcNow - utc) + " ago";
+
+    private static string Span(TimeSpan span)
+        => span.TotalSeconds < 60 ? $"{span.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)}s"
+         : span.TotalMinutes < 60 ? $"{(int)span.TotalMinutes}m {span.Seconds}s"
+         : $"{(int)span.TotalHours}h {span.Minutes}m";
+
+    public void Dispose()
+    {
+        disposed = true;
+        refreshTimer?.Dispose();
+    }
+}
