@@ -117,3 +117,71 @@ a, .btn-link {
     .blazor-error-boundary::after {
         content: "An error has occurred."
     }
+
+/* ---- SimVars page: search ---- */
+.simvar-search-field {
+    flex: 1 1 20rem;
+}
+
+.simvar-search-table td.simvar-search-name {
+    font-family: monospace;
+    white-space: nowrap;
+}
+
+/* An underline through the spaces of a monospace name reads like underscores. */
+.simvar-search-table td.simvar-search-name a {
+    text-decoration: none;
+}
+
+.simvar-search-table td.simvar-search-name a:hover {
+    text-decoration: underline dotted;
+}
+
+.simvar-search-table td.simvar-search-category {
+    white-space: nowrap;
+}
+
+/* Inline view: keep rows one line; the full text is in the tooltip. */
+.simvar-search-table td.simvar-search-desc,
+.simvar-search-table td.simvar-search-units {
+    max-width: 28rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.simvar-search-results {
+    max-height: 50vh;
+    overflow: auto;
+}
+
+/* Full screen: the search card covers the whole window, descriptions wrap in full. */
+.simvar-search-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 1050;
+    margin: 0 !important;
+    border-radius: 0;
+    overflow: auto;
+}
+
+.simvar-search-fullscreen .simvar-search-results {
+    max-height: none;
+    overflow: visible;
+}
+
+.simvar-search-fullscreen .simvar-search-table td.simvar-search-desc,
+.simvar-search-fullscreen .simvar-search-table td.simvar-search-units {
+    max-width: none;
+    white-space: normal;
+}
+
+.simvar-search-fullscreen .simvar-search-table thead th {
+    position: sticky;
+    top: 0;
+    background: var(--bs-body-bg, #fff);
+}
+
+.simvar-search-fullscreen:focus {
+    outline: none;
+}

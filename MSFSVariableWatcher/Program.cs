@@ -23,6 +23,11 @@ namespace MSFSVariableWatcher
             // Connects to MSFS and reconnects automatically if the sim restarts.
             builder.Services.AddHostedService<ConnectionMonitor>();
 
+            // Reads SimVars through SimConnect (separate from the FSUIPC connection above).
+            // One shared instance: the hosted service and the Blazor pages must see the same one.
+            builder.Services.AddSingleton<SimConnectService>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<SimConnectService>());
+
             builder.WebHost.UseUrls(Url);
 
             var app = builder.Build();

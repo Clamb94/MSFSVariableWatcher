@@ -9,7 +9,9 @@ Make sure to have MSFS running _before_ launching MSFSVariableWatcher (the FSUIP
 
 By default, it only shows LVARs that have recently changed.
 
-To monitor SimVars, I recommend the SimvarWatcher included in the MSFS SDK.
+## Monitor SimVars
+
+The SimVars page (`http://localhost:7672/simvars`) reads SimVars through SimConnect. SimVars cannot be listed from the sim, so add the ones you want to watch: search all ~1700 documented SimVars by name or description (filter by category, optionally full screen) and click Watch, or type a name, which autocompletes and fills in the default unit. Values update live, and the watch list is saved between launches. SimVars are read-only for now.
 
 Download: [Releases](https://github.com/Clamb94/MSFSVariableWatcher/releases)
 
@@ -22,6 +24,8 @@ Download: [Releases](https://github.com/Clamb94/MSFSVariableWatcher/releases)
 - Lock list: freeze the set of rows while values keep updating
 - Blacklist LVARs to remove noise
 - Write a value back to an LVAR (Set button)
+- Search all documented SimVars (name, description, category, units incl. enum values)
+- Watch SimVars (any name, index and unit; strings too), with a saved watch list
 
 ## Requirements
 
@@ -45,10 +49,10 @@ Standalone publish (self-contained, no .NET runtime required on the target machi
 dotnet publish MSFSVariableWatcher -r win-x64 -o publish -p:PublishSingleFile=true --self-contained true
 ```
 
-The output folder contains `MSFSVariableWatcher.exe` plus the native `FSUIPC_WAPID.dll` (ship them together).
+The output folder contains `MSFSVariableWatcher.exe` plus `FSUIPC_WAPID.dll`, `SimConnect.dll` and `Microsoft.FlightSimulator.SimConnect.dll` (ship them together; they cannot be bundled into the exe).
 
 ## Credits & license
 
-This tool uses the FSUIPC Client DLL for .NET by Paul Henty.
+This tool uses the FSUIPC Client DLL for .NET by Paul Henty, and SimConnect from the Microsoft Flight Simulator SDK.
 
 Licensed under the Apache License 2.0. See [LICENSE](LICENSE).

@@ -1,0 +1,473 @@
+@page "/simvars"
+@using System.Globalization
+@implements IDisposable
+@inject SimConnectService SimConnect
+
+<PageTitle>SimVars - MSFSVariableWatcher</PageTitle>
+
+<h3>SimVars</h3>
+
+@if (SimConnect.IsConnected)
+{
+    <div class="alert alert-info py-2">
+        @SimConnect.Status &middot; <strong>@watches.Count</strong> watched &middot; last update @DateTime.Now.ToString("HH:mm:ss")
+    </div>
+}
+else
+{
+    <div class="alert alert-danger py-2">
+        <strong>Not connected to MSFS (SimConnect).</strong> @SimConnect.Status<br />
+        This reconnects automatically once MSFS is running. The watch list below is kept and read again on connect.
+    </div>
+}
+
+@* ------------------------------------------------------------------ search *@
+<div class="card mb-3 @(searchFullScreen ? "simvar-search-fullscreen" : "")" tabindex="-1"
+     @ref="searchCard" @onkeydown="OnSearchKeyDown">
+    <div class="card-body">
+        <div class="controls-panel">
+            <div class="simvar-search-field">
+                <label class="form-label mb-0" for="txtSearch">Search SimVars</label>
+                <input class="form-control form-control-sm" id="txtSearch" autocomplete="off"
+                       placeholder="name or description, e.g. eng rpm"
+                       @bind="search" @bind:event="oninput" @bind:after="RunSearch" />
+            </div>
+            <div>
+                <label class="form-label mb-0" for="selCategory">Category</label>
+                <select class="form-select form-select-sm" id="selCategory" @bind="category" @bind:after="RunSearch">
+                    <option value="">All categories</option>
+                    @foreach (var c in SimVarCatalog.Categories)
+                    {
+                        <option value="@c">@c</option>
+                    }
+                </select>
+            </div>
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="chkHideDeprecated" @bind="hideDeprecated" @bind:after="RunSearch" />
+                <label class="form-check-label" for="chkHideDeprecated">Hide deprecated</label>
+            </div>
+            <div>
+                <button class="btn btn-outline-secondary btn-sm" @onclick="ToggleFullScreen"
+                        title="@(searchFullScreen ? "Back to the watch list (Esc)" : "Show the search table full screen")">
+                    @(searchFullScreen ? "Exit full screen" : "Full screen")
+                </button>
+            </div>
+        </div>
+
+        @if (searchActive)
+        {
+            <div class="text-muted small mb-2">
+                @searchTotal match@(searchTotal == 1 ? "" : "es")@(searchTotal > searchResults.Count ? $", showing {searchResults.Count}" : "").
+                Click a name to load it into the form below (to pick another index or unit), or Watch to add it directly.
+            </div>
+
+            <div class="simvar-search-results">
+                <table class="table table-sm table-hover simvar-search-table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Index</th>
+                            <th>Units</th>
+                            <th>Description</th>
+                            <th>Category</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var s in searchResults)
+                        {
+                            <tr>
+                                <td class="simvar-search-name">
+                                    <a href="javascript:void(0)" @onclick="() => LoadIntoForm(s)" title="Load into the add form">@s.Name</a>
+                                    @if (s.IsDeprecated)
+                                    {
+                                        <span class="badge bg-warning text-dark ms-1">deprecated</span>
+                                    }
+                                </td>
+                                <td class="small">@s.Index</td>
+                                <td class="small simvar-search-units" title="@UnitsTitle(s)">@(string.IsNullOrEmpty(s.DocUnits) ? s.Unit : s.DocUnits)</td>
+                                <td class="small simvar-search-desc" title="@s.Description">@s.Description</td>
+                                <td class="small text-muted simvar-search-category">@s.Category</td>
+                                <td class="text-nowrap">
+                                    @if (s.IsStruct)
+                                    {
+                                        <span class="text-muted small" title="LATLONALT / XYZ structures are not supported yet">structure</span>
+                                    }
+                                    else if (IsWatched(s))
+                                    {
+                                        <span class="text-success small">watched</span>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-primary btn-sm" @onclick="() => WatchFromSearch(s)"
+                                                title="@(s.IsIndexed ? "Adds index 1; load into the form for another index" : "")">Watch</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @if (searchTotal > searchResults.Count)
+            {
+                <button class="btn btn-outline-secondary btn-sm" @onclick="ShowMore">Show @Math.Min(PageSize, searchTotal - searchResults.Count) more</button>
+            }
+        }
+    </div>
+</div>
+
+@* ------------------------------------------------------------------ add form + watch list *@
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="controls-panel">
+            <div class="simvar-name-field">
+                <label class="form-label mb-0" for="txtSimVar">SimVar</label>
+                <input class="form-control form-control-sm" id="txtSimVar" list="simvarNames" autocomplete="off"
+                       @bind="newName" @bind:event="oninput" @bind:after="OnNameChanged" @onkeydown="OnAddKeyDown" />
+                <datalist id="simvarNames">
+                    @foreach (var s in NameSuggestions())
+                    {
+                        @* No label text: Chrome shows the label instead of the value when there is one. *@
+                        <option value="@s.Name" />
+                    }
+                </datalist>
+            </div>
+            <div class="simvar-index-field">
+                <label class="form-label mb-0" for="txtIndex">Index</label>
+                <input class="form-control form-control-sm" id="txtIndex" type="number" min="0" @bind="newIndex" />
+            </div>
+            <div class="simvar-unit-field">
+                <label class="form-label mb-0" for="txtUnit">Unit</label>
+                <input class="form-control form-control-sm" id="txtUnit" list="simvarUnits" autocomplete="off"
+                       disabled="@newIsString" @bind="newUnit" @bind:event="oninput" @onkeydown="OnAddKeyDown" />
+                <datalist id="simvarUnits">
+                    @foreach (var u in UnitSuggestions())
+                    {
+                        <option value="@u" />
+                    }
+                </datalist>
+            </div>
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="chkString" @bind="newIsString" />
+                <label class="form-check-label" for="chkString">String</label>
+            </div>
+            <div>
+                <button class="btn btn-primary btn-sm" @onclick="AddWatch">Add</button>
+            </div>
+        </div>
+
+        @if (SimVarCatalog.Find(newName) is { } selected && (selected.Description.Length > 0 || selected.DocUnits.Length > 0))
+        {
+            <div class="small text-muted mb-3">
+                <strong>@selected.Name</strong>@(selected.IsIndexed ? $" ({selected.Index})" : ""): @selected.Description
+                @if (!string.IsNullOrEmpty(selected.DocUnits))
+                {
+                    <span> Units: @selected.DocUnits</span>
+                }
+            </div>
+        }
+
+        <div class="controls-panel mt-3">
+            <div>
+                <label class="form-label mb-0" for="txtFilter">Filter</label>
+                <input class="form-control form-control-sm" id="txtFilter" @bind="filter" @bind:event="oninput" />
+            </div>
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="chkHideUnchanged" @bind="hideUnchanged" />
+                <label class="form-check-label" for="chkHideUnchanged">Hide unchanged</label>
+            </div>
+            <div>
+                <button class="btn btn-outline-danger btn-sm" @onclick="RemoveAll" disabled="@(watches.Count == 0)">Remove all</button>
+            </div>
+        </div>
+
+        <div class="mt-3 text-muted small">
+            SimVars cannot be listed from the sim, so search above or type a name to add the ones you want to watch.
+            Indexed SimVars (engines, tanks, radios, ...) usually start at index 1. The list is saved between launches.
+            @if (!string.IsNullOrEmpty(message))
+            {
+                <br /><span class="text-danger">@message</span>
+            }
+        </div>
+    </div>
+</div>
+
+<table class="table table-sm table-hover lvar-table">
+    <thead>
+        <tr>
+            <th class="col-name">Name</th>
+            <th>Unit</th>
+            <th class="col-value">Value</th>
+            <th>Changed</th>
+            <th class="col-set"></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var w in Filtered())
+        {
+            var reading = w.Reading;
+            var info = SimVarCatalog.Find(w.Key.Name);
+            <tr>
+                <td class="col-name" title="@WatchTitle(info)">@w.Key.FullName</td>
+                <td>@(w.Key.IsString ? "string" : w.Key.Unit)</td>
+                @if (w.Error is not null)
+                {
+                    <td class="lvar-value text-danger" title="SimConnect rejected this SimVar or unit">@w.Error</td>
+                }
+                else if (reading is null)
+                {
+                    <td class="lvar-value text-muted">@(SimConnect.IsConnected ? "waiting..." : "-")</td>
+                }
+                else
+                {
+                    <td class="lvar-value @(HasChanged(reading) ? "lvar-changed" : "")">@reading.Display</td>
+                }
+                <td class="text-muted small">@Age(reading)</td>
+                <td class="col-set">
+                    <button class="btn btn-outline-secondary btn-sm" @onclick="() => Remove(w.Id)">Remove</button>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    private const int MaxSuggestions = 50;
+
+    // Search results render in pages: all ~1700 rows at once would be a huge render batch
+    // re-diffed on every live-value refresh (the K: events page caps at 200 for the same reason).
+    private const int PageSize = 100;
+
+    private IReadOnlyList<SimVarWatch> watches = Array.Empty<SimVarWatch>();
+
+    private string search = "";
+    private string category = "";
+    private bool hideDeprecated = true;
+    private bool searchFullScreen;
+    private bool focusSearchCard;
+    private ElementReference searchCard;
+    private bool searchActive;
+    private int searchTotal;
+    private int searchShown = PageSize;
+    private List<SimVarInfo> searchResults = new();
+    private List<SimVarInfo> searchAll = new();
+
+    private string newName = "";
+    private int newIndex;
+    private string newUnit = "";
+    private bool newIsString;
+
+    private string filter = "";
+    private bool hideUnchanged;
+    private string? message;
+
+    private Timer? refreshTimer;
+    private long renderedVersion = -1;
+    private DateTime lastRender = DateTime.MinValue;
+
+    protected override void OnInitialized()
+    {
+        watches = SimConnect.Watches;
+
+        // SimConnect can deliver values every frame. Rather than render per value, poll the
+        // service's version counter 4x a second and render only when something changed (or
+        // once a second regardless, so the "Changed" ages and highlights keep moving).
+        refreshTimer = new Timer(_ => InvokeAsync(() =>
+        {
+            var version = SimConnect.Version;
+            if (version == renderedVersion && DateTime.Now - lastRender < TimeSpan.FromSeconds(1))
+            {
+                return;
+            }
+            renderedVersion = version;
+            lastRender = DateTime.Now;
+            watches = SimConnect.Watches;
+            StateHasChanged();
+        }), null, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
+    }
+
+    // ------------------------------------------------------------------ search
+
+    /// <summary>Re-runs the search only when its inputs change, not on every live-value render.</summary>
+    private void RunSearch()
+    {
+        // Full screen lists everything (in pages) even before anything is typed.
+        searchActive = search.Trim().Length > 0 || category.Length > 0 || searchFullScreen;
+        searchAll = searchActive
+            ? SimVarCatalog.Search(search, category.Length > 0 ? category : null, hideDeprecated).ToList()
+            : new List<SimVarInfo>();
+        searchTotal = searchAll.Count;
+        searchShown = PageSize;
+        searchResults = searchAll.Take(searchShown).ToList();
+    }
+
+    private void ShowMore()
+    {
+        searchShown += PageSize;
+        searchResults = searchAll.Take(searchShown).ToList();
+    }
+
+    private void ToggleFullScreen()
+    {
+        searchFullScreen = !searchFullScreen;
+        // Esc is handled on the card, so keyboard focus has to be inside it.
+        focusSearchCard = searchFullScreen;
+        RunSearch();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusSearchCard)
+        {
+            focusSearchCard = false;
+            await searchCard.FocusAsync();
+        }
+    }
+
+    private void OnSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && searchFullScreen)
+        {
+            ToggleFullScreen();
+        }
+    }
+
+    private bool IsWatched(SimVarInfo s)
+        => watches.Any(w => string.Equals(w.Key.Name, s.Name, StringComparison.OrdinalIgnoreCase));
+
+    private void WatchFromSearch(SimVarInfo s)
+    {
+        var key = new SimVarKey(s.Name, s.IsIndexed ? 1 : 0, s.IsString ? "" : s.Unit, s.IsString);
+        message = SimConnect.Add(key, out var reason) ? null : reason;
+        watches = SimConnect.Watches;
+    }
+
+    private void LoadIntoForm(SimVarInfo s)
+    {
+        newName = s.Name;
+        OnNameChanged();
+        // Leave full screen so the form is visible.
+        if (searchFullScreen)
+        {
+            ToggleFullScreen();
+        }
+    }
+
+    private static string UnitsTitle(SimVarInfo s)
+        => s.IsStruct ? "Structure" : $"Read as: {s.Unit}";
+
+    private static string WatchTitle(SimVarInfo? s)
+        => s is null ? "" : string.Join("\n", new[] { s.Description, s.DocUnits.Length > 0 ? $"Units: {s.DocUnits}" : "" }.Where(t => t.Length > 0));
+
+    // ------------------------------------------------------------------ add form
+
+    private IEnumerable<SimVarInfo> NameSuggestions()
+    {
+        var term = newName.Trim();
+        if (term.Length < 2)
+        {
+            return Enumerable.Empty<SimVarInfo>();
+        }
+
+        // Prefix matches first, then anything containing the term; capped so the datalist
+        // (sent over the Blazor circuit on every keystroke) stays small.
+        return SimVarCatalog.SimVars
+            .Where(s => s.Name.Contains(term, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(s => s.Name.StartsWith(term, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(s => s.Name)
+            .Take(MaxSuggestions);
+    }
+
+    private IEnumerable<string> UnitSuggestions()
+    {
+        var term = newUnit.Trim();
+        return SimVarCatalog.Units
+            .Where(u => term.Length == 0 || u.Contains(term, StringComparison.OrdinalIgnoreCase))
+            .Take(MaxSuggestions);
+    }
+
+    private void OnNameChanged()
+    {
+        // Picking a known SimVar pre-fills the unit the SDK uses for it, and index 1 for
+        // indexed SimVars (index 0 is rarely valid for those).
+        if (SimVarCatalog.Find(newName) is { } info)
+        {
+            newIsString = info.IsString;
+            newUnit = info.IsString ? "" : (string.IsNullOrEmpty(info.Unit) ? "number" : info.Unit);
+            newIndex = info.IsIndexed ? Math.Max(newIndex, 1) : 0;
+        }
+    }
+
+    private void OnAddKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            AddWatch();
+        }
+    }
+
+    private void AddWatch()
+    {
+        if (SimVarCatalog.Find(newName) is { IsStruct: true } s)
+        {
+            message = $"{s.Name} is a structure ({s.DocUnits}); structures cannot be read yet.";
+            return;
+        }
+
+        var key = new SimVarKey(newName, newIndex, newUnit, newIsString);
+        if (SimConnect.Add(key, out var reason))
+        {
+            message = null;
+            newName = "";
+            newIndex = 0;
+            newUnit = "";
+            newIsString = false;
+        }
+        else
+        {
+            message = reason;
+        }
+        watches = SimConnect.Watches;
+    }
+
+    // ------------------------------------------------------------------ watch list
+
+    private void Remove(uint id)
+    {
+        SimConnect.Remove(id);
+        watches = SimConnect.Watches;
+    }
+
+    private void RemoveAll()
+    {
+        SimConnect.RemoveAll();
+        watches = SimConnect.Watches;
+    }
+
+    private IEnumerable<SimVarWatch> Filtered()
+        => watches.Where(w =>
+               (string.IsNullOrEmpty(filter) || w.Key.FullName.Contains(filter, StringComparison.OrdinalIgnoreCase))
+               && (!hideUnchanged || (w.Reading is { } r && HasChanged(r))));
+
+    private static bool HasChanged(SimVarReading reading)
+        => reading.LastChanged is { } t && DateTime.Now - t < TimeSpan.FromSeconds(5);
+
+    private static string Age(SimVarReading? reading)
+    {
+        if (reading?.LastChanged is not { } t)
+        {
+            return "";
+        }
+
+        var age = DateTime.Now - t;
+        return age.TotalSeconds < 60
+            ? $"{age.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)}s ago"
+            : t.ToString("HH:mm:ss");
+    }
+
+    public void Dispose()
+    {
+        refreshTimer?.Dispose();
+    }
+}
