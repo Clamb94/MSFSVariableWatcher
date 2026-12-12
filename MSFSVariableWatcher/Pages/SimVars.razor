@@ -23,15 +23,20 @@ else
 }
 
 @* ------------------------------------------------------------------ search *@
-<div class="card mb-3 @(searchFullScreen ? "simvar-search-fullscreen" : "")" tabindex="-1"
-     @ref="searchCard" @onkeydown="OnSearchKeyDown">
+<div class="card mb-3 @(SearchFullScreen ? "simvar-search-fullscreen" : "")" @onkeydown="OnSearchKeyDown">
     <div class="card-body">
+        @if (SearchFullScreen)
+        {
+            <button type="button" class="btn-close simvar-search-close" aria-label="Close"
+                    title="Close full screen search (Esc)" @onclick="CloseFullScreen"></button>
+        }
         <div class="controls-panel">
             <div class="simvar-search-field">
                 <label class="form-label mb-0" for="txtSearch">Search SimVars</label>
                 <input class="form-control form-control-sm" id="txtSearch" autocomplete="off"
                        placeholder="name or description, e.g. eng rpm"
-                       @bind="search" @bind:event="oninput" @bind:after="RunSearch" />
+                       @bind="search" @bind:event="oninput" @bind:after="RunSearch"
+                       @onfocus="ReopenFullScreen" @onclick="ReopenFullScreen" />
             </div>
             <div>
                 <label class="form-label mb-0" for="selCategory">Category</label>
@@ -46,12 +51,6 @@ else
             <div class="form-check">
                 <input class="form-check-input" type="checkbox" id="chkHideDeprecated" @bind="hideDeprecated" @bind:after="RunSearch" />
                 <label class="form-check-label" for="chkHideDeprecated">Hide deprecated</label>
-            </div>
-            <div>
-                <button class="btn btn-outline-secondary btn-sm" @onclick="ToggleFullScreen"
-                        title="@(searchFullScreen ? "Back to the watch list (Esc)" : "Show the search table full screen")">
-                    @(searchFullScreen ? "Exit full screen" : "Full screen")
-                </button>
             </div>
         </div>
 
@@ -248,9 +247,10 @@ else
     private string search = "";
     private string category = "";
     private bool hideDeprecated = true;
-    private bool searchFullScreen;
-    private bool focusSearchCard;
-    private ElementReference searchCard;
+    // Full screen opens by itself while a search is active. X/Esc closes it (whatever the query), and
+    // only clicking into the search box again reopens it: query changes alone do not.
+    private bool fullScreenDismissed;
+    private bool SearchFullScreen => searchActive && !fullScreenDismissed;
     private bool searchActive;
     private int searchTotal;
     private int searchShown = PageSize;
@@ -296,8 +296,7 @@ else
     /// <summary>Re-runs the search only when its inputs change, not on every live-value render.</summary>
     private void RunSearch()
     {
-        // Full screen lists everything (in pages) even before anything is typed.
-        searchActive = search.Trim().Length > 0 || category.Length > 0 || searchFullScreen;
+        searchActive = search.Trim().Length > 0 || category.Length > 0;
         searchAll = searchActive
             ? SimVarCatalog.Search(search, category.Length > 0 ? category : null, hideDeprecated).ToList()
             : new List<SimVarInfo>();
@@ -312,28 +311,23 @@ else
         searchResults = searchAll.Take(searchShown).ToList();
     }
 
-    private void ToggleFullScreen()
+    private void ReopenFullScreen()
     {
-        searchFullScreen = !searchFullScreen;
-        // Esc is handled on the card, so keyboard focus has to be inside it.
-        focusSearchCard = searchFullScreen;
-        RunSearch();
+        fullScreenDismissed = false;
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    private void CloseFullScreen()
     {
-        if (focusSearchCard)
-        {
-            focusSearchCard = false;
-            await searchCard.FocusAsync();
-        }
+        // Keeps the query: the results stay visible inline above the watch list.
+        fullScreenDismissed = true;
     }
 
     private void OnSearchKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Escape" && searchFullScreen)
+        // Focus is in the search field or category select, both inside the card, so Esc bubbles here.
+        if (e.Key == "Escape" && SearchFullScreen)
         {
-            ToggleFullScreen();
+            CloseFullScreen();
         }
     }
 
@@ -352,10 +346,7 @@ else
         newName = s.Name;
         OnNameChanged();
         // Leave full screen so the form is visible.
-        if (searchFullScreen)
-        {
-            ToggleFullScreen();
-        }
+        CloseFullScreen();
     }
 
     private static string UnitsTitle(SimVarInfo s)

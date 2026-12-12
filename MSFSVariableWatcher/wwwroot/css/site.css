@@ -182,8 +182,12 @@ a, .btn-link {
     background: var(--bs-body-bg, #fff);
 }
 
-.simvar-search-fullscreen:focus {
-    outline: none;
+/* X in the top right corner of the full screen search; fixed so it stays put while the list scrolls. */
+.simvar-search-close {
+    position: fixed;
+    top: .75rem;
+    right: 1.25rem;
+    z-index: 1051;
 }
 
 /* History page: subscription list on the left, entries on the right. */

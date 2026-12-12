@@ -11,7 +11,7 @@ By default, it only shows LVARs that have recently changed.
 
 ## Monitor SimVars
 
-The SimVars page (`http://localhost:7672/simvars`) reads SimVars through SimConnect. SimVars cannot be listed from the sim, so add the ones you want to watch: search all ~1700 documented SimVars by name or description (filter by category, optionally full screen) and click Watch, or type a name, which autocompletes and fills in the default unit. Values update live, and the watch list is saved between launches. SimVars are read-only for now.
+The SimVars page (`http://localhost:7672/simvars`) reads SimVars through SimConnect. SimVars cannot be listed from the sim, so add the ones you want to watch: search all ~1700 documented SimVars by name or description (filter by category; results open full screen, close with X or Esc) and click Watch, or type a name, which autocompletes and fills in the default unit. Values update live, and the watch list is saved between launches. SimVars are read-only for now.
 
 ## History
 
